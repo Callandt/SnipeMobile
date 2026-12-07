@@ -1,6 +1,7 @@
 package com.callandt.snipemobile.ui.asset
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
@@ -37,11 +40,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,8 +59,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,9 +89,11 @@ import com.callandt.snipemobile.ui.util.L10n
 import com.callandt.snipemobile.ui.util.assetMatchesSearch
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Date
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Bulk audit: pick assets, shared options, one audit call each. */
@@ -366,7 +387,7 @@ internal fun AssetMultiSelectScreen(
 }
 
 
-/** Continuous scan-to-add screen with a manual entry fallback. */
+/** Scan-to-add, camera or external scanner. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BulkAssetScannerScreen(
@@ -377,6 +398,23 @@ internal fun BulkAssetScannerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    var useExternalScanner by remember {
+        mutableStateOf(
+            context.getSharedPreferences(BULK_AUDIT_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(BULK_AUDIT_EXTERNAL_SCANNER, false),
+        )
+    }
+
+    fun setExternalScanner(enabled: Boolean) {
+        useExternalScanner = enabled
+        context.getSharedPreferences(BULK_AUDIT_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(BULK_AUDIT_EXTERNAL_SCANNER, enabled)
+            .apply()
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -387,7 +425,19 @@ internal fun BulkAssetScannerScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted -> hasCameraPermission = granted }
-    LaunchedEffect(Unit) { if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA) }
+    LaunchedEffect(useExternalScanner) {
+        if (!useExternalScanner && !hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    LaunchedEffect(useExternalScanner) {
+        if (useExternalScanner) {
+            delay(200)
+            runCatching { focusRequester.requestFocus() }
+        } else {
+            focusManager.clearFocus()
+        }
+    }
 
     var manualTag by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -421,6 +471,21 @@ internal fun BulkAssetScannerScreen(
         }
     }
 
+    fun keepTagFocus() {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    fun submitManualTag(restoreFocus: Boolean) {
+        val value = manualTag.trim()
+        if (value.isEmpty()) {
+            if (restoreFocus) keepTagFocus()
+            return
+        }
+        manualTag = ""
+        handleRaw(value)
+        if (restoreFocus) keepTagFocus()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -434,105 +499,171 @@ internal fun BulkAssetScannerScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Box(modifier = Modifier.fillMaxWidth().height(260.dp)) {
-                if (!hasCameraPermission) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                SegmentedButton(
+                    selected = !useExternalScanner,
+                    onClick = { setExternalScanner(false) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                ) {
+                    Text(L10n.string("bulk_audit_input_camera"))
+                }
+                SegmentedButton(
+                    selected = useExternalScanner,
+                    onClick = { setExternalScanner(true) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                ) {
+                    Text(L10n.string("bulk_audit_input_external"))
+                }
+            }
+
+            if (useExternalScanner) {
+                if (statusMessage != null) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(
-                            L10n.string("camera_permission_required"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(24.dp),
-                            textAlign = TextAlign.Center,
+                            text = statusMessage.orEmpty(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .background(
+                                    (if (statusIsError) Color.Red else Color(0xFF2E7D32)).copy(alpha = 0.9f),
+                                    RoundedCornerShape(50),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                } else {
-                    val lastScanValue = remember { java.util.concurrent.atomic.AtomicReference("") }
-                    val lastScanTime = remember { AtomicLong(0L) }
-                    AndroidView(
-                        factory = { ctx ->
-                            PreviewView(ctx).also { previewView ->
-                                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                                cameraProviderFuture.addListener({
-                                    val cameraProvider = cameraProviderFuture.get()
-                                    val preview = Preview.Builder().build().also {
-                                        it.surfaceProvider = previewView.surfaceProvider
-                                    }
-                                    val scanner = BarcodeScanning.getClient()
-                                    val analysis = ImageAnalysis.Builder()
-                                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                        .build()
-                                    analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                                        val mediaImage = imageProxy.image
-                                        if (mediaImage != null) {
-                                            val image = InputImage.fromMediaImage(
-                                                mediaImage,
-                                                imageProxy.imageInfo.rotationDegrees,
-                                            )
-                                            scanner.process(image)
-                                                .addOnSuccessListener { barcodes ->
-                                                    val raw = barcodes.firstOrNull()?.rawValue?.trim()
-                                                    if (!raw.isNullOrEmpty()) {
-                                                        val now = System.currentTimeMillis()
-                                                        val isDuplicate = raw == lastScanValue.get() &&
-                                                            now - lastScanTime.get() < 2500
-                                                        if (!isDuplicate) {
-                                                            lastScanValue.set(raw)
-                                                            lastScanTime.set(now)
-                                                            previewView.post { handleRaw(raw) }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .clipToBounds(),
+                ) {
+                    if (!hasCameraPermission) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                L10n.string("camera_permission_required"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(24.dp),
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    } else {
+                        val lastScanValue = remember { java.util.concurrent.atomic.AtomicReference("") }
+                        val lastScanTime = remember { AtomicLong(0L) }
+                        val cameraActive = remember { AtomicBoolean(true) }
+                        DisposableEffect(lifecycleOwner) {
+                            onDispose {
+                                // Session follows the screen, not this view.
+                                cameraActive.set(false)
+                                val future = ProcessCameraProvider.getInstance(context)
+                                future.addListener({
+                                    runCatching { future.get().unbindAll() }
+                                }, ContextCompat.getMainExecutor(context))
+                            }
+                        }
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
+                            factory = { ctx ->
+                                PreviewView(ctx).also { previewView ->
+                                    // SurfaceView punches through the sheet and covers the controls.
+                                    previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                    previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+                                    val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                                    cameraProviderFuture.addListener({
+                                        val cameraProvider = cameraProviderFuture.get()
+                                        if (!cameraActive.get()) {
+                                            runCatching { cameraProvider.unbindAll() }
+                                            return@addListener
+                                        }
+                                        val preview = Preview.Builder().build().also {
+                                            it.surfaceProvider = previewView.surfaceProvider
+                                        }
+                                        val scanner = BarcodeScanning.getClient()
+                                        val analysis = ImageAnalysis.Builder()
+                                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                            .build()
+                                        analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
+                                            val mediaImage = imageProxy.image
+                                            if (mediaImage != null) {
+                                                val image = InputImage.fromMediaImage(
+                                                    mediaImage,
+                                                    imageProxy.imageInfo.rotationDegrees,
+                                                )
+                                                scanner.process(image)
+                                                    .addOnSuccessListener { barcodes ->
+                                                        val raw = barcodes.firstOrNull()?.rawValue?.trim()
+                                                        if (!raw.isNullOrEmpty()) {
+                                                            val now = System.currentTimeMillis()
+                                                            val isDuplicate = raw == lastScanValue.get() &&
+                                                                now - lastScanTime.get() < 2500
+                                                            if (!isDuplicate) {
+                                                                lastScanValue.set(raw)
+                                                                lastScanTime.set(now)
+                                                                previewView.post { handleRaw(raw) }
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                .addOnCompleteListener { imageProxy.close() }
-                                        } else {
-                                            imageProxy.close()
+                                                    .addOnCompleteListener { imageProxy.close() }
+                                            } else {
+                                                imageProxy.close()
+                                            }
                                         }
-                                    }
-                                    runCatching {
-                                        cameraProvider.unbindAll()
-                                        cameraProvider.bindToLifecycle(
-                                            lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
-                                            preview,
-                                            analysis,
-                                        )
-                                    }
-                                }, ContextCompat.getMainExecutor(ctx))
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp)
-                            .border(2.dp, Color.White, RoundedCornerShape(16.dp)),
-                    )
-                }
-                if (statusMessage != null) {
-                    Text(
-                        text = statusMessage.orEmpty(),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
-                            .background(
-                                (if (statusIsError) Color.Red else Color(0xFF2E7D32)).copy(alpha = 0.85f),
-                                RoundedCornerShape(50),
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                } else {
-                    Text(
-                        text = L10n.string("bulk_audit_scan_hint"),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                                        runCatching {
+                                            cameraProvider.unbindAll()
+                                            cameraProvider.bindToLifecycle(
+                                                lifecycleOwner,
+                                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                                preview,
+                                                analysis,
+                                            )
+                                        }
+                                    }, ContextCompat.getMainExecutor(ctx))
+                                }
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp)
+                                .border(2.dp, Color.White, RoundedCornerShape(16.dp)),
+                        )
+                    }
+                    if (statusMessage != null) {
+                        Text(
+                            text = statusMessage.orEmpty(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 40.dp)
+                                .background(
+                                    (if (statusIsError) Color.Red else Color(0xFF2E7D32)).copy(alpha = 0.85f),
+                                    RoundedCornerShape(50),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    } else {
+                        Text(
+                            text = L10n.string("bulk_audit_scan_hint"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 40.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
@@ -543,13 +674,41 @@ internal fun BulkAssetScannerScreen(
             ) {
                 OutlinedTextField(
                     value = manualTag,
-                    onValueChange = { manualTag = it },
-                    modifier = Modifier.weight(1f),
+                    onValueChange = { incoming ->
+                        val hasBreak = incoming.contains('\n') || incoming.contains('\r')
+                        val cleaned = incoming.replace("\n", "").replace("\r", "")
+                        if (hasBreak) {
+                            manualTag = ""
+                            if (cleaned.isNotBlank()) handleRaw(cleaned)
+                            keepTagFocus()
+                        } else {
+                            manualTag = cleaned
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            // HID scanner ends the tag with Enter.
+                            val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                            if (!enter) return@onPreviewKeyEvent false
+                            if (event.type == KeyEventType.KeyDown) submitManualTag(restoreFocus = true)
+                            true
+                        },
                     placeholder = { Text(L10n.string("bulk_audit_manual_placeholder")) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { submitManualTag(restoreFocus = true) },
+                    ),
                 )
                 TextButton(
-                    onClick = { handleRaw(manualTag); manualTag = "" },
+                    onClick = { submitManualTag(restoreFocus = useExternalScanner) },
                     enabled = manualTag.trim().isNotEmpty(),
                 ) { Text(L10n.string("add")) }
             }
@@ -576,3 +735,6 @@ internal fun BulkAssetScannerScreen(
         }
     }
 }
+
+private const val BULK_AUDIT_PREFS = "snipe_ui_prefs"
+private const val BULK_AUDIT_EXTERNAL_SCANNER = "bulkAuditExternalScanner"

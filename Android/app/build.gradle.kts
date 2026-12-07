@@ -4,8 +4,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val appVersionCode = 34
-val appVersionName = "1.0.1"
+val appVersionCode = 35
+val appVersionName = "1.0.2"
 
 android {
     namespace = "com.callandt.snipemobile"

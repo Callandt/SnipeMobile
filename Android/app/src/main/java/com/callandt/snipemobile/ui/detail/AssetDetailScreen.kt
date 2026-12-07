@@ -527,7 +527,7 @@ private fun AssetDetailsTab(
                             currentLocation?.id?.takeIf { it > 0 }?.let { id -> { open(id) } }
                         },
                     )
-                    if (showDefaultLocation && defaultLocation != null) {
+                    if (showDefaultLocation) {
                         DetailRow(
                             L10n.string("default_location"),
                             defaultLocation.decodedName,

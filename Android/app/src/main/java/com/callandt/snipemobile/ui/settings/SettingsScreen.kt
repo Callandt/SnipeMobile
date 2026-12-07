@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Brush
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -333,7 +333,7 @@ private fun SettingsRootScreen(
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 52.dp))
                     SettingsRow(
-                        icon = Icons.Default.ViewQuilt,
+                        icon = Icons.AutoMirrored.Filled.ViewQuilt,
                         iconColor = Color(0xFF5856D6),
                         title = L10n.string("card_layout_settings"),
                         onClick = { onNavigate(SettingsRoutes.CardLayout) },

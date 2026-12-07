@@ -186,38 +186,37 @@ struct ContinuousScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.cardLayouts) private var cardLayouts
 
+    @AppStorage("bulkAuditExternalScanner") private var useExternalScanner = false
+    @FocusState private var manualFieldFocused: Bool
+
     @State private var addedAssets: [Asset] = []
     @State private var manualTag: String = ""
     @State private var statusMessage: String?
     @State private var statusIsError = false
+    // onSubmit drops focus.
+    @State private var focusRequest = 0
+    @State private var focusDelayNanoseconds: UInt64 = 100_000_000
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    ZoomableQRScannerView(
-                        completion: handleScan(_:),
-                        supportedTypes: [.qr, .dataMatrix, .code39, .code128, .ean13, .upce],
-                        continuous: true
-                    )
-                    .frame(height: 260)
-                    .clipped()
-
-                    statusBanner
-                        .padding(.bottom, 12)
+                Picker(L10n.string("bulk_audit_input_mode"), selection: $useExternalScanner) {
+                    Text(L10n.string("bulk_audit_input_camera")).tag(false)
+                    Text(L10n.string("bulk_audit_input_external")).tag(true)
                 }
-                .frame(height: 260)
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                if useExternalScanner {
+                    externalFeedback
+                } else {
+                    cameraPreview
+                }
 
                 List {
                     Section {
-                        HStack {
-                            TextField(L10n.string("bulk_audit_manual_placeholder"), text: $manualTag)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .onSubmit { addManualTag() }
-                            Button(L10n.string("add")) { addManualTag() }
-                                .disabled(manualTag.trimmingCharacters(in: .whitespaces).isEmpty)
-                        }
+                        manualEntryRow
                     }
                     Section {
                         if addedAssets.isEmpty {
@@ -246,6 +245,7 @@ struct ContinuousScannerSheet: View {
                         }
                     }
                 }
+                .scrollDismissesKeyboard(useExternalScanner ? .never : .automatic)
             }
             .navigationTitle(L10n.string("scan_assets"))
             .navigationBarTitleDisplayMode(.inline)
@@ -255,6 +255,77 @@ struct ContinuousScannerSheet: View {
                         .fontWeight(.semibold)
                 }
             }
+            .onAppear {
+                if useExternalScanner {
+                    // Sheet isn't up yet.
+                    refocusManualField(after: 400)
+                }
+            }
+            .onChange(of: useExternalScanner) { _, external in
+                if external {
+                    refocusManualField()
+                } else {
+                    releaseManualField()
+                }
+            }
+            .task(id: focusRequest) {
+                guard focusRequest > 0 else { return }
+                let delay = focusDelayNanoseconds
+                do {
+                    try await Task.sleep(nanoseconds: delay)
+                } catch {
+                    return
+                }
+                guard focusRequest > 0, !Task.isCancelled else { return }
+                manualFieldFocused = true
+            }
+        }
+    }
+
+    // Not in the tree in external mode, so the session stops.
+    private var cameraPreview: some View {
+        ZStack(alignment: .bottom) {
+            ZoomableQRScannerView(
+                completion: handleScan(_:),
+                supportedTypes: [.qr, .dataMatrix, .code39, .code128, .ean13, .upce],
+                continuous: true
+            )
+            .frame(height: 260)
+            .clipped()
+
+            statusBanner
+                .padding(.bottom, 12)
+        }
+        .frame(height: 260)
+    }
+
+    private var manualEntryRow: some View {
+        HStack {
+            TextField(L10n.string("bulk_audit_manual_placeholder"), text: $manualTag)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.none)
+                .focused($manualFieldFocused)
+                .onSubmit { addManualTag(restoreFocus: true) }
+            Button(L10n.string("add")) {
+                addManualTag(restoreFocus: manualFieldFocused || useExternalScanner)
+            }
+            .disabled(manualTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private var externalFeedback: some View {
+        if let statusMessage {
+            Text(statusMessage)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background((statusIsError ? Color.red : Color.green).opacity(0.9), in: Capsule())
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
         }
     }
 
@@ -284,11 +355,27 @@ struct ContinuousScannerSheet: View {
         Task { await add(raw: scan.string) }
     }
 
-    private func addManualTag() {
+    private func addManualTag(restoreFocus: Bool) {
         let value = manualTag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty else {
+            if restoreFocus { refocusManualField() }
+            return
+        }
         manualTag = ""
+        if restoreFocus {
+            refocusManualField()
+        }
         Task { await add(raw: value) }
+    }
+
+    private func refocusManualField(after milliseconds: UInt64 = 100) {
+        focusDelayNanoseconds = milliseconds * 1_000_000
+        focusRequest += 1
+    }
+
+    private func releaseManualField() {
+        focusRequest = 0
+        manualFieldFocused = false
     }
 
     @MainActor
